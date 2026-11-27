@@ -1,2 +1,5 @@
-def main() -> None:
-    print("Hello from call-me-maybe!")
+"""Call Me Maybe.
+
+Function calling tool that translates natural language prompts into
+structured function calls.
+"""

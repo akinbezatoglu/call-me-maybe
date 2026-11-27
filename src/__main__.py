@@ -1,0 +1,81 @@
+"""Entry point for the Call Me Maybe function calling tool.
+
+Parses command line arguments, loads the function definitions and
+prompts, generates a function call for each prompt and writes the
+results to the output file.
+
+Usage:
+    uv run python -m src [--functions_definition FILE]
+                         [--input FILE] [--output FILE]
+"""
+
+import argparse
+import sys
+from pathlib import Path
+from .errors import CallMeMaybeError
+
+DEFAULT_FUNCTIONS = Path("data/input/functions_definition.json")
+DEFAULT_INPUT = Path("data/input/function_calling_tests.json")
+DEFAULT_OUTPUT = Path("data/output/function_calls.json")
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_INTERRUPTED = 130
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python -m src",
+        description="Translate natural language prompts into function calls.",
+    )
+    parser.add_argument(
+        "--functions_definition",
+        type=Path,
+        default=DEFAULT_FUNCTIONS,
+        help=f"function definitions file (default: {DEFAULT_FUNCTIONS})",
+    )
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=DEFAULT_INPUT,
+        help=f"prompts file (default: {DEFAULT_INPUT})",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        help=f"output file (default: {DEFAULT_OUTPUT})",
+    )
+    return parser.parse_args(argv)
+
+
+def print_error(error: BaseException) -> None:
+    if isinstance(error, CallMeMaybeError):
+        message = str(error)
+    else:
+        message = f"Unexpected {type(error).__name__}: {error}"
+    print(message, file=sys.stderr)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        # TODO: load functions
+        #       load prompts
+        #       make calls
+        print(args)
+        pass
+    except CallMeMaybeError as err:
+        print_error(err)
+        return EXIT_ERROR
+    except KeyboardInterrupt:
+        print("Interrupted", file=sys.stderr)
+        return EXIT_INTERRUPTED
+    except BaseException as err:
+        print_error(err)
+        return EXIT_ERROR
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())
