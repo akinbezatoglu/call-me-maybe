@@ -9,8 +9,6 @@
 
 ## Example usage
 
-## Resources
-
 ## Algorithm explanation
 
 ## Design decisions
@@ -20,3 +18,7 @@
 ## Challenges faced
 
 ## Testing strategy
+
+## Resources
+- [Pyproject.toml: tool.mypy & tool.mypy.overrides](https://mypy.readthedocs.io/en/stable/config_file.html#example-pyproject-toml)
+

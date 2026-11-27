@@ -12,6 +12,19 @@ dependencies = []
 [project.scripts]
 call-me-maybe = "call_me_maybe:main"
 
+[tool.mypy]
+python_version = "3.10"
+exclude = [
+    "^llm_sdk/"
+]
+
+# Ignore type errors in the provided llm_sdk followed via imports from src/
+[[tool.mypy.overrides]]
+module = [
+    "llm_sdk.*"
+]
+ignore_errors = true
+
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
