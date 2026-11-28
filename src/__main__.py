@@ -63,6 +63,28 @@ def main(argv: list[str] | None = None) -> int:
         # TODO: load functions
         #       load prompts
         #       make calls
+
+        from llm_sdk import Small_LLM_Model
+        import json
+
+        model = Small_LLM_Model()
+        prompt = (
+            "<|im_start|>user\nWhat is 2+3?<|im_end|>\n"
+            "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        )
+        ids = model.encode(prompt)[0].tolist()
+        for _ in range(50):
+            logits = model.get_logits_from_input_ids(ids)
+            next_id = max(range(len(logits)), key=logits.__getitem__)
+            ids.append(next_id)
+        print(model.decode(ids))
+
+        path = model.get_path_to_vocab_file()
+        vocab = json.load(open(path, encoding="utf-8"))
+        print(len(vocab))  # ~151 643
+        print(list(vocab.items())[:10])  # ilk 10 kayıt
+        print(vocab.get("Ġhello"))
+
         print(args)
         pass
     except CallMeMaybeError as err:
