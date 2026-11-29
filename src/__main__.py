@@ -12,11 +12,18 @@ Usage:
 import argparse
 import sys
 from pathlib import Path
+
 from .errors import CallMeMaybeError
+from .io_utils import (
+    load_function_definitions,
+    load_prompts,
+    write_function_call,
+)
+from .models import FunctionCall
 
 DEFAULT_FUNCTIONS = Path("data/input/functions_definition.json")
 DEFAULT_INPUT = Path("data/input/function_calling_tests.json")
-DEFAULT_OUTPUT = Path("data/output/function_calls.json")
+DEFAULT_OUTPUT = Path("output/function_calls.json")
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -86,7 +93,27 @@ def main(argv: list[str] | None = None) -> int:
         print(vocab.get("Ġhello"))
 
         print(args)
-        pass
+        functions = load_function_definitions(args.functions_definition)
+        for func in functions:
+            print(func.signature())
+        prompts = load_prompts(args.input)
+        for p in prompts:
+            print(f"{p.prompt}")
+        write_function_call(
+            DEFAULT_OUTPUT,
+            [
+                FunctionCall(
+                    prompt="What is the sum of 3 and 5?",
+                    name="fn_add_numbers",
+                    parameters={"a": 3, "b": 5},
+                ),
+                FunctionCall(
+                    prompt="What is the multiplication of 3 and 5?",
+                    name="fn_multipy_numbers",
+                    parameters={"a": 3, "b": 5},
+                ),
+            ],
+        )
     except CallMeMaybeError as err:
         print_error(err)
         return EXIT_ERROR
