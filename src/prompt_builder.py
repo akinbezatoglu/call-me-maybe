@@ -30,3 +30,14 @@ class PromptBuilder(BaseModel):
         system = f"You are a function calling assistant. \
         Available functions: {self.describe_functions()}"
         return f"<|im_start|>system\n{system}<|im_end|>\n"
+
+    def request_block(self, user_prompt: str) -> str:
+        """Per-request part, ending where the assistant answer starts.
+
+        The empty <think> block tells Qwen3 to skip its reasoning
+        mode and answer directly.
+        """
+        return (
+            f"<|im_start|>user\n{user_prompt}<|im_end|>\n"
+            "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        )
