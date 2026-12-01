@@ -16,7 +16,7 @@ class PromptBuilder(BaseModel):
 
     def describe_functions(self) -> str:
         """One line per function: signature and description."""
-        lines = []
+        lines: list[str] = []
         for function in self.functions:
             line = f"- {function.signature()}: {function.description}"
             for name, spec in function.parameters.items():

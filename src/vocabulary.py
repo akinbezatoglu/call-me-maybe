@@ -1,6 +1,7 @@
 """Token id <-> text mapping built from the model's vocab.json."""
 
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -107,7 +108,12 @@ class Vocabulary(BaseModel):
             raw = load_json(Path(path))
         except Exception as err:
             raise ModelError(f"cannot load vocabulary: {err}") from None
-        if not isinstance(raw, dict) or not all(
+        if not isinstance(raw, dict):
+            raise ModelError(
+                "vocabulary file has an unexpected format", context=str(path)
+            )
+        raw = cast(dict[Any, Any], raw)
+        if not all(
             isinstance(k, str) and isinstance(v, int) for k, v in raw.items()
         ):
             raise ModelError(
