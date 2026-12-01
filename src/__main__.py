@@ -11,15 +11,20 @@ Usage:
 
 import argparse
 import sys
+import time
 from pathlib import Path
+
+import numpy as np
+
 
 from .errors import CallMeMaybeError
 from .io_utils import (
     load_function_definitions,
     load_prompts,
-    write_function_call,
 )
-from .models import FunctionCall
+from .llm import DEFAULT_MODEL, LanguageModel
+from .vocabulary import Vocabulary
+from .prompt_builder import PromptBuilder
 
 DEFAULT_FUNCTIONS = Path("data/input/functions_definition.json")
 DEFAULT_INPUT = Path("data/input/function_calling_tests.json")
@@ -53,6 +58,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_OUTPUT,
         help=f"output file (default: {DEFAULT_OUTPUT})",
     )
+    parser.add_argument(
+        "--model",
+        default=DEFAULT_MODEL,
+        help=f"Hugging Face model name (default: {DEFAULT_MODEL})",
+    )
     return parser.parse_args(argv)
 
 
@@ -64,56 +74,62 @@ def print_error(error: BaseException) -> None:
     print(message, file=sys.stderr)
 
 
+def show_top_k(logits: list[float], vocab: Vocabulary, k: int) -> None:
+    scores = np.asarray(logits)
+    for token_id in np.argsort(scores)[::-1][:k]:
+        text = vocab.text(int(token_id)) or "<special>"
+        print(f"      {scores[token_id]:7.2f}  {text!r}")
+
+
+def free_generate(
+    llm: LanguageModel, vocab: Vocabulary, ids: list[int], max_new_tokens: int
+) -> str:
+    ids = list(ids)
+    pieces: list[str] = []
+    for _ in range(max_new_tokens):
+        token_id = int(np.argmax(llm.logits(ids)))
+        text = vocab.text(token_id)
+        if not text:  # special token such as <|im_end|>: stop
+            break
+        pieces.append(text)
+        ids.append(token_id)
+    return "".join(pieces)
+
+
+def run(args: argparse.Namespace) -> None:
+    functions = load_function_definitions(args.functions_definition)
+    prompts = load_prompts(args.input)
+    print(f"Loaded {len(functions)} functions, {len(prompts)} prompts")
+
+    builder = PromptBuilder(functions=functions)
+    llm = LanguageModel.load(args.model)
+    print(f"Loading model {args.model}...")
+    vocab = llm.vocabulary()
+    print(f"Vocabulary: {len(vocab.texts)} entries")
+
+    system_ids = llm.encode(builder.system_block())
+    for item in prompts:
+        ids = system_ids + llm.encode(builder.request_block(item.prompt))
+        print(f"\n[{item.prompt}]  prompt = {len(ids)} tokens")
+
+        start = time.perf_counter()
+        logits = llm.logits(ids)
+        elapsed = time.perf_counter() - start
+        print(f"    one model call: {elapsed:.2f}s, {len(logits)} logits")
+        print(f"    top {10} next tokens:")
+        show_top_k(logits, vocab, 10)
+
+        text = free_generate(llm, vocab, ids, 30)
+        print(f"    unconstrained output: {text!r}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         # TODO: load functions
         #       load prompts
         #       make calls
-
-        from llm_sdk import Small_LLM_Model
-        import json
-
-        model = Small_LLM_Model()
-        prompt = (
-            "<|im_start|>user\nWhat is 2+3?<|im_end|>\n"
-            "<|im_start|>assistant\n<think>\n\n</think>\n\n"
-        )
-        ids = model.encode(prompt)[0].tolist()
-        for _ in range(50):
-            logits = model.get_logits_from_input_ids(ids)
-            next_id = max(range(len(logits)), key=logits.__getitem__)
-            ids.append(next_id)
-        print(model.decode(ids))
-
-        path = model.get_path_to_vocab_file()
-        vocab = json.load(open(path, encoding="utf-8"))
-        print(len(vocab))  # ~151 643
-        print(list(vocab.items())[:10])  # ilk 10 kayıt
-        print(vocab.get("Ġhello"))
-
-        print(args)
-        functions = load_function_definitions(args.functions_definition)
-        for func in functions:
-            print(func.signature())
-        prompts = load_prompts(args.input)
-        for p in prompts:
-            print(f"{p.prompt}")
-        write_function_call(
-            DEFAULT_OUTPUT,
-            [
-                FunctionCall(
-                    prompt="What is the sum of 3 and 5?",
-                    name="fn_add_numbers",
-                    parameters={"a": 3, "b": 5},
-                ),
-                FunctionCall(
-                    prompt="What is the multiplication of 3 and 5?",
-                    name="fn_multipy_numbers",
-                    parameters={"a": 3, "b": 5},
-                ),
-            ],
-        )
+        run(args)
     except CallMeMaybeError as err:
         print_error(err)
         return EXIT_ERROR
