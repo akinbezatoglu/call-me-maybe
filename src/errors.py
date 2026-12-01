@@ -85,3 +85,9 @@ class OutputError(CallMeMaybeError):
 
         self.path = Path(path)
         super().__init__(detail, context=str(self.path), hint=hint)
+
+
+class ModelError(CallMeMaybeError):
+    """Raised when the language model cannot be loaded or queried."""
+
+    label: ClassVar[str] = "Model Error"
