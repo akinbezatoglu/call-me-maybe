@@ -111,7 +111,7 @@ def load_prompts(path: Path) -> list[PromptItem]:
         raise InputError(path, _validation_error_message(err)) from None
 
 
-def write_function_call(path: Path, calls: list[FunctionCall]) -> None:
+def write_function_calls(path: Path, calls: list[FunctionCall]) -> None:
     """Write the results as a JSON array.
 
     Args:
