@@ -1,8 +1,60 @@
-"""Builds the text the model reads before it starts writing JSON."""
+"""Builds the text the model reads before it starts writing JSON.
+
+The prompt follows the Qwen3 chat template::
+
+    <|im_start|>system
+    <instructions and available functions><|im_end|>
+    <|im_start|>user
+    <request><|im_end|>
+    <|im_start|>assistant
+    <think>
+
+    </think>
+
+The system block does not depend on the request, so the caller can
+encode it once and reuse its token ids for every prompt.
+"""
 
 from pydantic import BaseModel
 
 from .models import FunctionDefinition
+
+SYSTEM_TEMPLATE = """\
+You are a function calling assistant. Pick the ONE function that best \
+answers the user's request and extract its arguments from the request.
+Reply with a JSON object: \
+{{"name": <function name>, "parameters": {{<argument>: <value>}}}}
+
+Rules:
+- Copy text arguments exactly as written in the request, without the \
+surrounding quotes.
+- Keep every argument short and never repeat yourself.
+- Numbers are plain JSON numbers.
+- A regex argument is the shortest pattern that does the job: plain \
+characters and simple classes like [abc] or [0-9]+, no groups, no |.
+
+Available functions:
+{functions}"""
+
+ASSISTANT_START = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+
+
+def chat_turn(role: str, content: str) -> str:
+    """Wrap one message in Qwen's chat markers."""
+    return f"<|im_start|>{role}\n{content}<|im_end|>\n"
+
+
+def describe(function: FunctionDefinition) -> str:
+    """Describe one function: signature, description, argument notes."""
+    line = f"- {function.signature()}"
+    if function.description:
+        line += f": {function.description}"
+    notes = [
+        f"    {name}: {spec.description}"
+        for name, spec in function.parameters.items()
+        if spec.description
+    ]
+    return "\n".join([line, *notes])
 
 
 class PromptBuilder(BaseModel):
@@ -14,30 +66,15 @@ class PromptBuilder(BaseModel):
 
     functions: list[FunctionDefinition]
 
-    def describe_functions(self) -> str:
-        """One line per function: signature and description."""
-        lines: list[str] = []
-        for function in self.functions:
-            line = f"- {function.signature()}: {function.description}"
-            for name, spec in function.parameters.items():
-                if spec.description:
-                    line += f"\n    {name}: {spec.description}"
-            lines.append(line)
-        return "\n".join(lines)
-
     def system_block(self) -> str:
-        """Part of the prompt shared by every request."""
-        system = f"You are a function calling assistant. \
-        Available functions: {self.describe_functions()}"
-        return f"<|im_start|>system\n{system}<|im_end|>\n"
+        """Return the part of the prompt shared by every request."""
+        functions = "\n".join(describe(f) for f in self.functions)
+        return chat_turn("system", SYSTEM_TEMPLATE.format(functions=functions))
 
     def request_block(self, user_prompt: str) -> str:
-        """Per-request part, ending where the assistant answer starts.
+        """Return the per-request part, up to where the answer starts.
 
-        The empty <think> block tells Qwen3 to skip its reasoning
-        mode and answer directly.
+        "<|" is broken up so a request cannot open a fake chat turn.
         """
-        return (
-            f"<|im_start|>user\n{user_prompt}<|im_end|>\n"
-            "<|im_start|>assistant\n<think>\n\n</think>\n\n"
-        )
+        safe_prompt = user_prompt.replace("<|", "< |")
+        return chat_turn("user", safe_prompt) + ASSISTANT_START

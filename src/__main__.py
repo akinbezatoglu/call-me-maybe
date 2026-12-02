@@ -14,21 +14,20 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
-
-
+from .decoder import ConstrainedDecoder
 from .errors import CallMeMaybeError
+from .function_caller import FunctionCaller
 from .io_utils import (
     load_function_definitions,
     load_prompts,
+    write_function_calls,
 )
 from .llm import DEFAULT_MODEL, LanguageModel
-from .vocabulary import Vocabulary
-from .prompt_builder import PromptBuilder
+from .models import FunctionCall
 
 DEFAULT_FUNCTIONS = Path("data/input/functions_definition.json")
 DEFAULT_INPUT = Path("data/input/function_calling_tests.json")
-DEFAULT_OUTPUT = Path("output/function_calls.json")
+DEFAULT_OUTPUT = Path("data/output/function_calls.json")
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -36,6 +35,7 @@ EXIT_INTERRUPTED = 130
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the command line."""
     parser = argparse.ArgumentParser(
         prog="python -m src",
         description="Translate natural language prompts into function calls.",
@@ -63,10 +63,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_MODEL,
         help=f"Hugging Face model name (default: {DEFAULT_MODEL})",
     )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="show every decoding step on stderr",
+    )
     return parser.parse_args(argv)
 
 
 def print_error(error: BaseException) -> None:
+    """Print an error on stderr without a traceback."""
     if isinstance(error, CallMeMaybeError):
         message = str(error)
     else:
@@ -74,61 +80,43 @@ def print_error(error: BaseException) -> None:
     print(message, file=sys.stderr)
 
 
-def show_top_k(logits: list[float], vocab: Vocabulary, k: int) -> None:
-    scores = np.asarray(logits)
-    for token_id in np.argsort(scores)[::-1][:k]:
-        text = vocab.text(int(token_id)) or "<special>"
-        print(f"      {scores[token_id]:7.2f}  {text!r}")
-
-
-def free_generate(
-    llm: LanguageModel, vocab: Vocabulary, ids: list[int], max_new_tokens: int
-) -> str:
-    ids = list(ids)
-    pieces: list[str] = []
-    for _ in range(max_new_tokens):
-        token_id = int(np.argmax(llm.logits(ids)))
-        text = vocab.text(token_id)
-        if not text:  # special token such as <|im_end|>: stop
-            break
-        pieces.append(text)
-        ids.append(token_id)
-    return "".join(pieces)
-
-
 def run(args: argparse.Namespace) -> None:
+    """Load the inputs, generate every call and write the output."""
     functions = load_function_definitions(args.functions_definition)
     prompts = load_prompts(args.input)
-    print(f"Loaded {len(functions)} functions, {len(prompts)} prompts")
+    print(
+        f"Loaded {len(functions)} functions and {len(prompts)} prompts",
+        file=sys.stderr,
+    )
 
-    builder = PromptBuilder(functions=functions)
+    print(f"Loading model {args.model}...", file=sys.stderr)
     llm = LanguageModel.load(args.model)
-    print(f"Loading model {args.model}...")
-    vocab = llm.vocabulary()
-    print(f"Vocabulary: {len(vocab.texts)} entries")
+    decoder = ConstrainedDecoder(
+        llm=llm, vocab=llm.vocabulary(), verbose=args.verbose
+    )
+    caller = FunctionCaller(decoder=decoder, functions=functions)
 
-    system_ids = llm.encode(builder.system_block())
-    for item in prompts:
-        ids = system_ids + llm.encode(builder.request_block(item.prompt))
-        print(f"\n[{item.prompt}]  prompt = {len(ids)} tokens")
+    calls: list[FunctionCall] = []
+    start = time.perf_counter()
+    for index, item in enumerate(prompts, start=1):
+        print(f"[{index}/{len(prompts)}] {item.prompt}", file=sys.stderr)
+        call = caller.call(item.prompt)
+        print(f"    -> {call.name} {call.parameters}", file=sys.stderr)
+        calls.append(call)
 
-        start = time.perf_counter()
-        logits = llm.logits(ids)
-        elapsed = time.perf_counter() - start
-        print(f"    one model call: {elapsed:.2f}s, {len(logits)} logits")
-        print(f"    top {10} next tokens:")
-        show_top_k(logits, vocab, 10)
-
-        text = free_generate(llm, vocab, ids, 30)
-        print(f"    unconstrained output: {text!r}")
+    write_function_calls(args.output, calls)
+    elapsed = time.perf_counter() - start
+    print(
+        f"Wrote {len(calls)} calls to {args.output} in {elapsed:.1f}s "
+        f"({decoder.model_calls} model calls)",
+        file=sys.stderr,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Program entry point; returns the process exit code."""
     args = parse_args(argv)
     try:
-        # TODO: load functions
-        #       load prompts
-        #       make calls
         run(args)
     except CallMeMaybeError as err:
         print_error(err)
