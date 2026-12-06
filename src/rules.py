@@ -1,20 +1,23 @@
 """Rules for the values the model is allowed to write.
 
-Every generated value is a *body* followed by an *end*::
+Every generated value is a *start*, a *body* and an *end*::
 
-    {"name": "fn_greet",     body: fn_greet    end: ",
-    "a": 2.5,                body: 2.5         end: ,
-    "s": "hello"}}           body: hello       end: "}}
+    {"name": "fn_greet",     start: ' "'   body: fn_greet   end: '",'
+    "a": -2.5,               start: ' '    body: -2.5       end: ','
+    "s": "hello"}}           start: ' "'   body: hello      end: '"}}'
 
-(the opening quote of a string is forced together with its key).
 The end starts with a character the body cannot contain, so it tells
-the decoder exactly where the value stops. It holds all the
-punctuation that follows the value, so the model can write it with
-the tokens it would naturally choose, such as '",' or "}}".
+the decoder exactly where the value stops.
+
+The start and the end are fixed, but the model still writes them
+itself, because its tokens do not stop where the JSON punctuation
+does: ' -', ' "/', '",' and '"}}' are all single tokens. Forcing the
+space before a number would make ' -' impossible to pick, and the
+model would then write 5 instead of -5.
 
 While a value is being written, its text is in one of three states:
 
-    "done"      a complete body followed by the whole end
+    "done"      the start, a complete body and the whole end
     "partial"   not done yet, but more text can still make it done
     "invalid"   can never become done: the token is masked out
 """
@@ -31,17 +34,19 @@ State = Literal["invalid", "partial", "done"]
 
 
 class Rule(BaseModel):
-    """What one value may look like: a body and the end that closes it.
+    """What one value may look like: a start, a body and an end.
 
-    Subclasses describe the body; this class handles the end and the
-    three states.
+    Subclasses describe the body; this class handles the start, the
+    end and the three states.
 
     Attributes:
+        start: Text that must come before the body: ' ' or ' "'.
         end: Text that must follow the body, e.g. '",', "," or "}}".
     """
 
     model_config = ConfigDict(frozen=True)
 
+    start: str = ""
     end: str = Field(min_length=1)
 
     @abstractmethod
@@ -58,23 +63,29 @@ class Rule(BaseModel):
 
     def check(self, text: str) -> State:
         """Classify the text written so far for this value."""
-        written = self._end_written(text)
+        if not text.startswith(self.start):
+            return "partial" if self.start.startswith(text) else "invalid"
+        rest = text[len(self.start):]
+        written = self._end_written(rest)
         if written == len(self.end):
             return "done"
-        if written is not None or self.is_body_prefix(text):
+        if written is not None or self.is_body_prefix(rest):
             return "partial"
         return "invalid"
 
     def finish(self, text: str) -> str:
         """Return the shortest text that makes a partial text done."""
-        written = self._end_written(text)
+        if not text.startswith(self.start):
+            return self.start[len(text):] + self.complete_body("") + self.end
+        rest = text[len(self.start):]
+        written = self._end_written(rest)
         if written is not None:
             return self.end[written:]
-        return self.complete_body(text) + self.end
+        return self.complete_body(rest) + self.end
 
     def body(self, text: str) -> str:
-        """Return a done text without its end."""
-        return text[: len(text) - len(self.end)]
+        """Return a done text without its start and its end."""
+        return text[len(self.start): len(text) - len(self.end)]
 
     def candidates(
         self, text: str, vocab: Vocabulary
@@ -95,11 +106,15 @@ class Rule(BaseModel):
         }
         return NO_IDS, vocab.starting_with(first_chars)
 
-    def _end_written(self, text: str) -> int | None:
-        """Return how much of the end follows a complete body, if any."""
+    def _end_written(self, rest: str) -> int | None:
+        """Return how much of the end follows a complete body, if any.
+
+        Args:
+            rest: The text written after the start.
+        """
         for size in range(len(self.end), 0, -1):
-            body = text[: len(text) - size]
-            if text.endswith(self.end[:size]) and self.is_body(body):
+            body = rest[: len(rest) - size]
+            if rest.endswith(self.end[:size]) and self.is_body(body):
                 return size
         return None
 
@@ -110,7 +125,7 @@ class PatternRule(Rule):
     Python's re module only tells whether a text matches completely,
     not whether it is the beginning of a match. FILLERS bridges the
     gap: short suffixes that complete any valid beginning of the
-    pattern ("-" + "0", "1." + "0", "\\" + "n"). A text is a beginning
+    pattern ("-" + "0", "1." + "0", "1e" + "0"). A text is a beginning
     of a match when it matches with one of them appended.
     """
 
@@ -154,22 +169,32 @@ class StringRule(PatternRule):
     """The inside of a JSON string.
 
     Raw quotes, backslashes and control characters are not allowed;
-    escapes are limited to \\" \\\\ \\/ \\b \\f \\n \\r \\t.
+    escapes are limited to \\" \\\\ \\/ \\n \\r \\t. The JSON escapes \\b
+    (backspace) and \\f (form feed) are left out on purpose: nobody asks
+    for those characters, but the model writes \\b when it means the
+    regex word boundary, which has to be \\\\b in JSON.
+
+    "" is the only filler, so a token may not stop in the middle of an
+    escape. A lone backslash would be a trap: the model writes it to
+    start the regex \\d, "d" is then masked, and the result is \\n.
+    Nothing is lost, as every escape is also a token of its own.
     """
 
-    PATTERN = re.compile(r'(?:[^"\\\x00-\x1f]|\\["\\/bfnrt])*')
-    FILLERS = ("", "n")
+    PATTERN = re.compile(r'(?:[^"\\\x00-\x1f]|\\["\\/nrt])*')
+    FILLERS = ("",)
 
     def candidates(
         self, text: str, vocab: Vocabulary
     ) -> tuple[IdArray, IdArray]:
-        """Skip the check for plain tokens when no escape is open.
+        """Skip the check for plain tokens inside the string.
 
         After a complete body, any token without a quote, a backslash
         or a control character keeps the body complete, so only the
         tokens containing a quote or a backslash need check().
         """
-        if self.is_body(text):
+        if text.startswith(self.start) and self.is_body(
+            text[len(self.start):]
+        ):
             return vocab.plain_string_ids, vocab.special_string_ids
         return super().candidates(text, vocab)
 

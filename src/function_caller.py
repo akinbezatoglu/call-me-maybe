@@ -17,19 +17,22 @@ from .prompt_builder import PromptBuilder
 from .rules import ChoiceRule, IntegerRule, NumberRule, Rule, StringRule
 
 
-def value_rule(param_type: ParamType, separator: str) -> Rule:
-    """Return the rule for one argument value and its separator.
+# Tokens a value may use on top of the length of the request: room for
+# the punctuation, for escapes and for text that is not a plain copy.
+EXTRA_TOKENS = 48
 
-    The opening quote of a string is forced together with its key, so
-    a string rule ends with the closing quote plus the separator.
-    """
+
+def value_rule(param_type: ParamType, separator: str) -> Rule:
+    """Return the rule for what follows `"key":`, separator included."""
     if param_type == "string":
-        return StringRule(end='"' + separator)
+        return StringRule(start=' "', end='"' + separator)
     if param_type == "boolean":
-        return ChoiceRule(options=("true", "false"), end=separator)
+        return ChoiceRule(
+            options=("true", "false"), start=" ", end=separator
+        )
     if param_type == "integer":
-        return IntegerRule(end=separator)
-    return NumberRule(end=separator)
+        return IntegerRule(start=" ", end=separator)
+    return NumberRule(start=" ", end=separator)
 
 
 def parse_value(body: str, param_type: ParamType) -> JsonScalar:
@@ -63,30 +66,41 @@ class FunctionCaller(BaseModel):
         self._system_ids = self.decoder.llm.encode(system)
 
     def call(self, user_prompt: str) -> FunctionCall:
-        """Generate the function call for one prompt."""
+        """Generate the function call for one prompt.
+
+        The token budget of a value grows with the request, so an
+        argument copied from a long request is not cut short.
+        """
         request = self._prompt.request_block(user_prompt)
-        context = self._system_ids + self.decoder.llm.encode(request)
-        function = self._choose_function(context)
-        parameters = self._fill_parameters(context, function)
+        request_ids = self.decoder.llm.encode(request)
+        context = self._system_ids + request_ids
+        max_tokens = len(request_ids) + EXTRA_TOKENS
+        function = self._choose_function(context, max_tokens)
+        parameters = self._fill_parameters(context, function, max_tokens)
         return FunctionCall(
             prompt=user_prompt, name=function.name, parameters=parameters
         )
 
-    def _choose_function(self, context: list[int]) -> FunctionDefinition:
+    def _choose_function(
+        self, context: list[int], max_tokens: int
+    ) -> FunctionDefinition:
         """Let the model pick one of the function names.
 
         The rule ends with '",' rather than '"' because the tokenizer
         writes '",' as one token: masking it would push the model to
         keep writing (fn_greet -> fn_greet_formally).
         """
-        self.decoder.force(context, '{"name": "')
+        self.decoder.force(context, '{"name":')
         names = tuple(function.name for function in self.functions)
-        rule = ChoiceRule(options=names, end='",')
-        name = self.decoder.generate(context, rule)
+        rule = ChoiceRule(options=names, start=' "', end='",')
+        name = self.decoder.generate(context, rule, max_tokens)
         return next(f for f in self.functions if f.name == name)
 
     def _fill_parameters(
-        self, context: list[int], function: FunctionDefinition
+        self,
+        context: list[int],
+        function: FunctionDefinition,
+        max_tokens: int,
     ) -> dict[str, JsonScalar]:
         """Write the "parameters" object, one argument after the other.
 
@@ -102,21 +116,8 @@ class FunctionCaller(BaseModel):
         for index, (name, spec) in enumerate(function.parameters.items()):
             key = json.dumps(name) if index == 0 else " " + json.dumps(name)
             separator = "}}" if index == last else ","
-            parameters[name] = self._write_value(
-                context, key, spec.type, separator
-            )
+            self.decoder.force(context, f"{key}:")
+            rule = value_rule(spec.type, separator)
+            body = self.decoder.generate(context, rule, max_tokens)
+            parameters[name] = parse_value(body, spec.type)
         return parameters
-
-    def _write_value(
-        self,
-        context: list[int],
-        key: str,
-        param_type: ParamType,
-        separator: str,
-    ) -> JsonScalar:
-        """Write `key: value` and its separator; return the value."""
-        opening = '"' if param_type == "string" else ""
-        self.decoder.force(context, f"{key}: {opening}")
-        rule = value_rule(param_type, separator)
-        body = self.decoder.generate(context, rule)
-        return parse_value(body, param_type)

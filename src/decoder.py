@@ -3,7 +3,7 @@
 import sys
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from .llm import LanguageModel
 from .rules import Rule
@@ -16,15 +16,12 @@ class ConstrainedDecoder(BaseModel):
     Attributes:
         llm: The language model.
         vocab: Decoded vocabulary of that model.
-        max_tokens: Token budget per value; when it runs out the value
-            is closed with Rule.finish, so generation always ends.
         verbose: Print every decision on stderr.
         model_calls: How many times the model was asked (statistics).
     """
 
     llm: LanguageModel
     vocab: Vocabulary
-    max_tokens: int = Field(default=64, gt=0)
     verbose: bool = False
     model_calls: int = 0
 
@@ -33,18 +30,22 @@ class ConstrainedDecoder(BaseModel):
         context.extend(self.llm.encode(text))
         self._log(f"forced    {text!r}")
 
-    def generate(self, context: list[int], rule: Rule) -> str:
+    def generate(
+        self, context: list[int], rule: Rule, max_tokens: int
+    ) -> str:
         """Write one value; the context is extended in place.
 
         Args:
             context: Prompt + JSON written so far (token ids).
             rule: What the value may look like.
+            max_tokens: Token budget; when it runs out the value is
+                closed with Rule.finish, so generation always ends.
 
         Returns:
-            The body of the value, without its end.
+            The body of the value, without its start and its end.
         """
         text = ""
-        for _ in range(self.max_tokens):
+        for _ in range(max_tokens):
             if rule.check(text) == "done":
                 return rule.body(text)
             allowed = self.allowed_ids(text, rule)
